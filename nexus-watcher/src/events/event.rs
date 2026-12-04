@@ -1,5 +1,6 @@
 use super::classify::{classify, Classified, SkipReason};
 use super::epoch_metrics::record_skip;
+use super::namespaced::NamespacedPostPath;
 use super::route::route;
 use super::target::EventTarget;
 use crate::errors::EventProcessorError;
@@ -130,7 +131,13 @@ impl Event {
         uri: String,
         event_line: String,
     ) -> Result<ParseResult, EventProcessorError> {
-        let target = match classify(route(&uri)) {
+        // A post version of a namespace the operator listed; every other path, of that
+        // namespace too, routes as before.
+        let classified = match NamespacedPostPath::parse(&uri) {
+            Some(path) => Classified::Index(EventTarget::Namespaced(path)),
+            None => classify(route(&uri)),
+        };
+        let target = match classified {
             Classified::Index(target) => target,
             Classified::Skip(reason) => {
                 record_skip(&reason, &uri);
@@ -389,6 +396,39 @@ mod tests {
         }
         assert_unrecognized(&uri(&format!("mapky/posts/{POST_ID}")));
         assert_unrecognized(&uri("mapky/profile.json"));
+    }
+
+    /// A post version of a listed namespace is a namespaced post, PUT and DEL; with the list
+    /// empty it is unrecognized, as any other app's object is, and so is every other path of a
+    /// listed namespace.
+    #[test]
+    fn a_listed_namespaces_post_versions_alone_are_namespaced_posts() {
+        let version = uri(&format!("maps/v1/posts/{POST_ID}/{POST_ID}.json"));
+        {
+            let _list = crate::events::namespaced::listed_for_test(&["maps"]);
+            for result in parse_both(&version) {
+                match result {
+                    Ok(ParseResult::Parsed(event)) => {
+                        assert!(matches!(event.target, EventTarget::Namespaced(_)));
+                        assert_eq!(event.target.resource_id(), POST_ID);
+                        assert_eq!(event.target.user_id().to_string(), USER);
+                    }
+                    other => panic!("{version}: expected Parsed, got {other:?}"),
+                }
+            }
+            assert_unrecognized(&uri(&format!("maps/v1/posts/{POST_ID}")));
+            assert_unrecognized(&uri("maps/v1/profile.json"));
+            assert_skipped(
+                &format!("maps/tags/{TAG_ID}"),
+                SkipReason::AppFolderTag {
+                    app: "maps".to_string(),
+                },
+            );
+            // The SDK short form parses, but only the canonical address acts.
+            assert_unrecognized(&version.replacen("pubky://", "pubky", 1));
+        }
+        let _list = crate::events::namespaced::listed_for_test(&[]);
+        assert_unrecognized(&version);
     }
 
     #[test]

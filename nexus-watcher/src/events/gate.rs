@@ -209,6 +209,19 @@ mod tests {
         }
     }
 
+    /// A namespaced post is a `v1`-format write: handled for a `v1` user, ignored for a `v0`
+    /// one, never a flip.
+    #[test]
+    fn a_namespaced_post_is_gated_as_a_social_v1_write() {
+        let _list = crate::events::namespaced::listed_for_test(&["maps"]);
+        for line in lines(&["maps/v1/posts/0032SSN7Q4EVG/0032SSN7Q4EVJ.json"]) {
+            let event = event(&line);
+            assert_eq!(decide(&event, Epoch::V1), Gate::Handle, "{line}");
+            assert_eq!(decide(&event, Epoch::V0), Gate::Ignore, "{line}");
+            assert!(!is_profile_put(&event), "{line}");
+        }
+    }
+
     /// A `pubky.app` profile PUT is no flip: only the `social/v1` one ends a migration.
     #[test]
     fn only_the_social_v1_profile_put_flips() {

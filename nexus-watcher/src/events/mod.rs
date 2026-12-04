@@ -4,6 +4,7 @@ mod epoch_metrics;
 pub mod event;
 mod gate;
 pub mod inputs;
+pub mod namespaced;
 mod route;
 pub mod target;
 mod translation;
@@ -178,7 +179,10 @@ impl EventHandler for DefaultEventHandler {
                     // (another version's DEL, or a retry after the graph delete) or never
                     // indexed has nothing to retract or delete: acknowledged, and, as for a
                     // pubky.app post, its line is not stored.
-                    Err(EventProcessorError::SkipIndexing) if is_social_post(&event.target) => {
+                    Err(EventProcessorError::SkipIndexing)
+                        if is_social_post(&event.target)
+                            || matches!(event.target, EventTarget::Namespaced(_)) =>
+                    {
                         return Ok(())
                     }
                     result => result,
@@ -186,7 +190,11 @@ impl EventHandler for DefaultEventHandler {
             }
         }?;
 
-        event.to_event_line(homeserver_id).store().await?;
+        // A namespaced post stays out of every stream that predates it, the event lines `/events`
+        // serves included.
+        if !matches!(event.target, EventTarget::Namespaced(_)) {
+            event.to_event_line(homeserver_id).store().await?;
+        }
         Ok(())
     }
 
@@ -265,6 +273,9 @@ pub async fn handle_put_event(
         TranslatedPut::V1File { key, hash } => {
             handlers::file::sync_put_v1(key, &hash, files_path, &ingestor, client, homeserver_id)
                 .await
+        }
+        TranslatedPut::NamespacedPost { path, post } => {
+            handlers::namespaced_post::sync_put(path, post).await
         }
     };
     outcome?;
@@ -359,5 +370,6 @@ pub async fn handle_del_event(
         TranslatedDel::Tag(key) => handlers::tag::del_at(key, &event.uri).await,
         TranslatedDel::Bookmark(key) => handlers::bookmark::del(key).await,
         TranslatedDel::File(key) => handlers::file::del(key, files_path).await,
+        TranslatedDel::NamespacedPost(path) => handlers::namespaced_post::del(path).await,
     }
 }

@@ -1,3 +1,4 @@
+use super::namespaced::NamespacedPostPath;
 use nexus_common::models::user::Epoch;
 use pubky_social_specs::legacy_v0::ExtendedParsedUri;
 use pubky_social_specs::{ParsedUri, PubkyId};
@@ -15,6 +16,9 @@ pub enum EventTarget {
     /// A `/pub/social/v1/…` path parsed by the v1 parser. A resource the v1 translator has no
     /// handler for is skipped before it becomes one.
     Social(ParsedUri),
+    /// A post version under a namespace the operator listed (`/pub/{namespace}/v1/posts/…`),
+    /// a `v1`-format write. Every other path of that namespace routes as it did before.
+    Namespaced(NamespacedPostPath),
 }
 
 impl EventTarget {
@@ -22,7 +26,7 @@ impl EventTarget {
     pub fn epoch(&self) -> Epoch {
         match self {
             Self::Legacy(_) => Epoch::V0,
-            Self::Social(_) => Epoch::V1,
+            Self::Social(_) | Self::Namespaced(_) => Epoch::V1,
         }
     }
 
@@ -31,6 +35,7 @@ impl EventTarget {
         match self {
             Self::Legacy(parsed) => parsed.user_id(),
             Self::Social(parsed) => &parsed.user_id,
+            Self::Namespaced(path) => &path.user_id,
         }
     }
 
@@ -39,6 +44,7 @@ impl EventTarget {
         match self {
             Self::Legacy(parsed) => parsed.resource().to_string(),
             Self::Social(parsed) => parsed.resource.to_string(),
+            Self::Namespaced(_) => "posts".to_string(),
         }
     }
 
@@ -50,6 +56,7 @@ impl EventTarget {
         match self {
             Self::Legacy(parsed) => parsed.resource().id().unwrap_or_default(),
             Self::Social(parsed) => parsed.resource.id().unwrap_or_default(),
+            Self::Namespaced(path) => path.post_id.clone(),
         }
     }
 
@@ -63,6 +70,7 @@ impl EventTarget {
         let canonical = match self {
             Self::Legacy(parsed) => parsed.try_to_uri_str(),
             Self::Social(parsed) => parsed.try_to_uri_str(),
+            Self::Namespaced(path) => Ok(path.version_uri()),
         };
         canonical.is_ok_and(|canonical| canonical == uri)
     }

@@ -80,6 +80,15 @@ impl NexusWatcher {
     pub async fn start(shutdown_rx: Receiver<bool>, config: WatcherConfig) -> Result<(), DynError> {
         debug!(?config, "Running NexusWatcher with ");
 
+        // Before any event is read: event parsing reads the list (experimental).
+        crate::events::namespaced::set_extra_post_namespaces(&config.extra_post_namespaces);
+        if !config.extra_post_namespaces.is_empty() {
+            info!(
+                namespaces = ?config.extra_post_namespaces,
+                "Indexing namespaced posts (experimental), never their content"
+            );
+        }
+
         Homeserver::persist_if_unknown(config.homeserver.clone()).await?;
 
         let primary_hs_monitoring_interval_ms = config.primary_hs_monitoring_interval_ms;

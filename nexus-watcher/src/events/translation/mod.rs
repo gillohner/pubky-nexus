@@ -12,6 +12,7 @@ use crate::errors::EventProcessorError;
 use crate::events::inputs::{
     BookmarkInput, FileInput, PostInput, ResourceKey, TagInput, UserInput,
 };
+use crate::events::namespaced::{self, NamespacedPostInput, NamespacedPostPath};
 use crate::events::target::EventTarget;
 use pubky_social_specs::PubkyId;
 
@@ -56,6 +57,11 @@ pub enum TranslatedPut {
         key: ResourceKey,
         hash: String,
     },
+    /// A post version of a listed app namespace: its kind and references, never its content.
+    NamespacedPost {
+        path: NamespacedPostPath,
+        post: NamespacedPostInput,
+    },
 }
 
 /// A deletion with the ids its path carries, one variant per DEL handler.
@@ -73,6 +79,8 @@ pub enum TranslatedDel {
     Tag(ResourceKey),
     Bookmark(ResourceKey),
     File(ResourceKey),
+    /// One version of a namespaced post: the post goes with its last version.
+    NamespacedPost(NamespacedPostPath),
 }
 
 /// Translates a PUT of `bytes` at `event_uri` with the translator of `target`'s epoch.
@@ -88,6 +96,10 @@ pub(super) fn translate_put(
     match target {
         EventTarget::Legacy(parsed) => legacy_v0::translate_put(event_uri, parsed, bytes),
         EventTarget::Social(parsed) => social_v1::translate_put(event_uri, parsed, bytes),
+        EventTarget::Namespaced(path) => Ok(TranslatedPut::NamespacedPost {
+            path: path.clone(),
+            post: namespaced::translate_put(event_uri, path, bytes)?,
+        }),
     }
 }
 
@@ -101,7 +113,7 @@ pub(super) fn translate_put(
 pub(super) fn translate_put_from_path(target: &EventTarget) -> Option<TranslatedPut> {
     match target {
         // Every `pubky.app` resource Nexus indexes is a JSON object.
-        EventTarget::Legacy(_) => None,
+        EventTarget::Legacy(_) | EventTarget::Namespaced(_) => None,
         EventTarget::Social(parsed) => social_v1::translate_put_from_path(parsed),
     }
 }
@@ -114,6 +126,7 @@ pub(super) fn translate_del(target: &EventTarget) -> Result<TranslatedDel, Event
     match target {
         EventTarget::Legacy(parsed) => legacy_v0::translate_del(parsed),
         EventTarget::Social(parsed) => social_v1::translate_del(parsed),
+        EventTarget::Namespaced(path) => Ok(TranslatedDel::NamespacedPost(path.clone())),
     }
 }
 

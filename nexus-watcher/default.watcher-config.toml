@@ -33,6 +33,9 @@ moderated_tags = [
     "illegal_activities",
     "il_adult_nu_sex_act",
 ]
+# Experimental: app namespaces whose posts (/pub/<ns>/v1/posts/<id>/<edit>.json) are
+# indexed as namespaced posts, never their content. Empty (the default) indexes none.
+# extra_post_namespaces = ["maps"]
 
 # Event retry configuration
 [retry]

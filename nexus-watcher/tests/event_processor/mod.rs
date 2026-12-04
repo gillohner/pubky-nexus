@@ -2,6 +2,7 @@ mod bookmarks;
 mod files;
 pub(crate) mod follows;
 mod mentions;
+mod namespaced_posts;
 mod network;
 pub(crate) mod posts;
 mod resource_references;
