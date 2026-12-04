@@ -668,6 +668,16 @@ async fn deletes_are_not_held_up_by_namespaced_posts() -> Result<()> {
         .await?,
         0
     );
+    // An edit that keeps the deleted parent is indexed, without waiting for it.
+    let edit = generate_post_id();
+    test.put(
+        &key,
+        &version_path("maps", &id, &edit)?,
+        &maps_post("review", json!({"rating": 4}), &parent_uri),
+    )
+    .await?;
+    let props = namespaced::stored_properties(&uri).await?.unwrap();
+    assert_eq!(props["edit_id"], edit, "the edit is the head");
 
     // A user with only namespaced posts (and the place Resource they created)
     let (only_key, only) = v1_author(&mut test, "Maps only").await?;

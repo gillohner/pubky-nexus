@@ -39,12 +39,14 @@ A valid post becomes a `NamespacedPost` node with:
   the shared `Resource` node (the same id tags use for that link); a profile, file or tag
   parent is refused; anything else gets no edge.
 
-Versions: each version file (`{editId}.json` or `{editId}-{label}.json`) is kept apart, and
-the one with the greatest edit id is the head, whatever order the events arrive in. A DEL
-removes one version file; the post and its edges go with its last one. A Resource that only
-that post named is deleted with it. A post the head names that Nexus doesn't hold yet is a
-missing dependency, retried as for a social reply; when a DEL uncovers an older version whose
-post is gone, that version is written without the edge.
+Versions: each version file (`{editId}.json` or `{editId}-{label}.json`) is kept apart, and the
+one with the greatest edit id is the head (for one edit id, the greatest file name), whatever
+order the events arrive in. A DEL removes one version file; the post and its edges go with its
+last one. A Resource that only that post named is deleted with it. A post the head names that
+Nexus doesn't hold yet is a missing dependency, retried as for a social reply. When a DEL
+uncovers an older version, or an edit keeps the references the post had, a post it names that
+Nexus doesn't hold (deleted since, or not indexed yet) gets no edge; the edge isn't added when
+that post arrives later.
 
 The epoch rule is the one for `social/v1` writes: a namespaced post of a user Nexus reads
 through `pubky.app` (or doesn't know) is ignored until the user's `social/v1` profile moves
@@ -61,12 +63,14 @@ and post counts, threads, search, notifications, `replies_count`/`embeds_count` 
 Resource's replies. A Resource that only namespaced posts name reads as not found, as before.
 
 A namespaced reply doesn't keep a social post or a user alive: a deleted post is deleted, not
-tombstoned, and a user whose only relationships are namespaced posts is deleted with them. A
+tombstoned, and a user whose only relationships are namespaced posts is deleted with them (a
+profile DEL or a moderator takedown of the profile); their posts come back only when written
+again. A
 Resource a namespaced post creates has no `indexed_at` until a tag or social post names it.
 
 Limits of the experiment:
 
-- Moderation takedowns don't remove an indexed namespaced post.
+- A moderator tag on a namespaced post's address doesn't remove it.
 - Emptying the list stops indexing but keeps what was indexed; the reads are served whatever
   the list says.
 - A rejected post is logged with its namespace and kind only, never the reader's message,

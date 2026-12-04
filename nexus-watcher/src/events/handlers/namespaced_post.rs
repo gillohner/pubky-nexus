@@ -71,12 +71,18 @@ pub async fn sync_put(
         debug!(%uri, version = %key, "Namespaced post version already indexed");
         return Ok(());
     }
+    // References the post already had: an edit that keeps them must not wait on a post that
+    // was deleted since (a namespaced reply does not keep its parent alive).
+    let kept = stored
+        .as_ref()
+        .and_then(|versions| versions.last_key_value())
+        .is_some_and(|(_, head)| head.parent == version.parent && head.embed == version.embed);
     let mut versions = stored.unwrap_or_default();
     versions.insert(key.clone(), version);
     let is_head = versions
         .last_key_value()
         .is_some_and(|(head, _)| *head == key);
-    write_head(&path, versions, is_head.then_some(ingestor)).await
+    write_head(&path, versions, (is_head && !kept).then_some(ingestor)).await
 }
 
 /// Indexes a DEL of the version at `path`: the version goes, and the post with its last one.
@@ -100,10 +106,12 @@ pub async fn del(path: NamespacedPostPath) -> Result<(), EventProcessorError> {
 
 /// Writes `versions` with the newest as the head over the post's node and edges.
 ///
-/// With `ingestor`, the head is the version this event carries: a post it names that is not
-/// indexed is a missing dependency, as for a social post. Without, the head is an older version
-/// this event uncovered (a DEL of the newest, a PUT of an older one): a post it names that is
-/// gone or never indexed gets no edge, its address kept, so the event never waits on it.
+/// With `ingestor`, the head is the version this event carries and names new references: a
+/// post it names that is not indexed is a missing dependency, as for a social post. Without, the
+/// head is an older version this event uncovered (a DEL of the newest, a PUT of an older one) or
+/// an edit that keeps the references the post had: a post it names that Nexus does not hold
+/// (deleted since, or not indexed yet) gets no edge, its address kept, so the event never waits
+/// on it.
 async fn write_head(
     path: &NamespacedPostPath,
     versions: NamespacedVersions,
