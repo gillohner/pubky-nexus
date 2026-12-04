@@ -79,11 +79,34 @@ fn has_content(value: &Value) -> bool {
 #[tokio_shared_rt::test(shared)]
 async fn namespaced_reads_filter_count_and_stay_out_of_resource_reads() -> Result<()> {
     TestServiceServer::get_test_server().await;
-    let graph = get_neo4j_graph()?;
     let mut authors = [(); 2].map(|_| pubky::Keypair::random().public_key().to_z32());
     authors.sort();
-    let [first, second] = &authors;
-    for author in &authors {
+    let stamp = chrono::Utc::now().timestamp_micros();
+    let place = format!("https://www.openstreetmap.org/node/{stamp}");
+    let rid = resource_id(&normalize_uri(&place).unwrap().0);
+    let result = reads(&authors, stamp, &place, &rid).await;
+    // Clean up what this test wrote, also when it failed: other tests read every Resource.
+    get_neo4j_graph()?
+        .run(
+            Query::new(
+                "namespaced_test_cleanup",
+                "MATCH (u:User) WHERE u.id IN $authors
+                 OPTIONAL MATCH (u)-[:AUTHORED_NAMESPACED]->(np:NamespacedPost)
+                 DETACH DELETE np, u
+                 WITH count(*) AS done
+                 MATCH (r:Resource {id: $rid}) DETACH DELETE r",
+            )
+            .param("authors", authors.to_vec())
+            .param("rid", rid.clone()),
+        )
+        .await?;
+    result
+}
+
+async fn reads(authors: &[String; 2], stamp: i64, place: &str, rid: &str) -> Result<()> {
+    let graph = get_neo4j_graph()?;
+    let [first, second] = authors;
+    for author in authors {
         graph
             .run(
                 Query::new("namespaced_test_user", "CREATE (:User {id: $id})")
@@ -91,19 +114,16 @@ async fn namespaced_reads_filter_count_and_stay_out_of_resource_reads() -> Resul
             )
             .await?;
     }
-    let stamp = chrono::Utc::now().timestamp_micros();
-    let place = format!("https://www.openstreetmap.org/node/{stamp}");
-    let rid = resource_id(&normalize_uri(&place).unwrap().0);
     let id = |n: i64| format!("{:013X}", stamp + n);
-    write(first, &id(1), "paid", &place, 1_000).await?;
-    write(second, &id(2), "paid", &place, 2_000).await?;
-    write(first, &id(3), "condition", &place, 3_000).await?;
-    write(second, &id(4), "review", &place, 4_000).await?;
+    write(first, &id(1), "paid", place, 1_000).await?;
+    write(second, &id(2), "paid", place, 2_000).await?;
+    write(first, &id(3), "condition", place, 3_000).await?;
+    write(second, &id(4), "review", place, 4_000).await?;
 
     // The stream: newest first, filtered, never content.
     let base = format!(
         "/v1/stream/posts/namespaced?namespace=maps&parent={}",
-        encode(&place)
+        encode(place)
     );
     let body = get_request(&base).await?;
     assert_eq!(kinds(&body), ["review", "condition", "paid", "paid"]);
@@ -137,7 +157,7 @@ async fn namespaced_reads_filter_count_and_stay_out_of_resource_reads() -> Resul
     assert_eq!(body, json!([]));
     let body = get_request(&format!(
         "/v1/stream/posts/namespaced?namespace=acme&parent={}",
-        encode(&place)
+        encode(place)
     ))
     .await?;
     assert_eq!(body, json!([]));
@@ -156,7 +176,7 @@ async fn namespaced_reads_filter_count_and_stay_out_of_resource_reads() -> Resul
     assert!(!has_content(&counts), "{counts}");
     let by_uri = get_request(&format!(
         "/v1/resource/by-uri/namespaced/counts?namespace=maps&uri={}",
-        encode(&place)
+        encode(place)
     ))
     .await?;
     assert_eq!(by_uri, counts);
@@ -169,7 +189,7 @@ async fn namespaced_reads_filter_count_and_stay_out_of_resource_reads() -> Resul
     // The Resource reads that predate namespaced posts: a Resource only they name is absent.
     invalid_get_request(&format!("/v1/resource/{rid}/tags"), StatusCode::NOT_FOUND).await?;
     invalid_get_request(
-        &format!("/v1/resource/by-uri?uri={}", encode(&place)),
+        &format!("/v1/resource/by-uri?uri={}", encode(place)),
         StatusCode::NOT_FOUND,
     )
     .await?;
@@ -178,22 +198,20 @@ async fn namespaced_reads_filter_count_and_stay_out_of_resource_reads() -> Resul
         StatusCode::NOT_FOUND,
     )
     .await?;
-    // Once tagged it reads as before, and counts no namespaced reply.
+    // Once tagged (through the tag write the watcher uses) it reads as before, and counts no
+    // namespaced reply.
+    let (normalized, scheme) = normalize_uri(place).map_err(anyhow::Error::msg)?;
     graph
-        .run(
-            Query::new(
-                "namespaced_test_tag",
-                "MATCH (u:User {id: $user}), (r:Resource {id: $rid})
-                 CREATE (u)-[:TAGGED {id: $tag, label: 'cafe', indexed_at: 1, uri: $uri}]->(r)",
-            )
-            .param("user", first.clone())
-            .param("rid", rid.clone())
-            .param("tag", format!("NSTEST{stamp}"))
-            .param(
-                "uri",
-                format!("pubky://{first}/pub/social/v1/tags/NSTEST{stamp}"),
-            ),
-        )
+        .run(nexus_common::db::queries::put::create_resource_tag(
+            first,
+            rid,
+            &normalized,
+            &scheme,
+            &format!("NSTEST{stamp}"),
+            &format!("pubky://{first}/pub/social/v1/tags/NSTEST{stamp}"),
+            "cafe",
+            5_000,
+        ))
         .await?;
     let view = get_request(&format!("/v1/resource/{rid}/tags")).await?;
     assert_eq!(view["resource"]["id"], json!(rid));
@@ -207,7 +225,7 @@ async fn namespaced_reads_filter_count_and_stay_out_of_resource_reads() -> Resul
     );
     // The authors' own post streams hold none of them: empty, or no stream at all.
     let client = httpc_test::new_client(host_url().await)?;
-    for author in &authors {
+    for author in authors {
         let res = client
             .do_get(&format!(
                 "/v1/stream/posts?source=author&author_id={author}"
@@ -220,21 +238,6 @@ async fn namespaced_reads_filter_count_and_stay_out_of_resource_reads() -> Resul
         }
     }
 
-    // Clean up what this test wrote
-    graph
-        .run(
-            Query::new(
-                "namespaced_test_cleanup",
-                "MATCH (u:User) WHERE u.id IN $authors
-                 OPTIONAL MATCH (u)-[:AUTHORED_NAMESPACED]->(np:NamespacedPost)
-                 DETACH DELETE np, u
-                 WITH count(*) AS done
-                 MATCH (r:Resource {id: $rid}) DETACH DELETE r",
-            )
-            .param("authors", authors.to_vec())
-            .param("rid", rid),
-        )
-        .await?;
     Ok(())
 }
 
