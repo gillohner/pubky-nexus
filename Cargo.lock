@@ -4245,7 +4245,7 @@ dependencies = [
 [[package]]
 name = "pubky-social-specs"
 version = "1.0.0"
-source = "git+https://github.com/gillohner/pubky-app-specs?branch=exp%2Fmaps-typed-posts#04be560f5ddf1db232a08a19748612a85b70442e"
+source = "git+https://github.com/gillohner/pubky-app-specs?rev=2e11090a740d979f97dd6b5f391c5f84c6c32a06#2e11090a740d979f97dd6b5f391c5f84c6c32a06"
 dependencies = [
  "base32",
  "base64 0.22.1",
@@ -5743,7 +5743,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -6630,7 +6630,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
