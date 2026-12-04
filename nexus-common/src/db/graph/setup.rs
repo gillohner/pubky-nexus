@@ -32,6 +32,8 @@ async fn setup_graph_inner() -> GraphResult<()> {
         "CREATE CONSTRAINT uniqueHomeserverId IF NOT EXISTS FOR (hs:Homeserver) REQUIRE hs.id IS UNIQUE",
         "CREATE CONSTRAINT uniqueResourceId IF NOT EXISTS FOR (r:Resource) REQUIRE r.id IS UNIQUE",
         "CREATE CONSTRAINT uniqueTakedownUri IF NOT EXISTS FOR (t:Takedown) REQUIRE t.uri IS UNIQUE",
+        // Namespaced posts (experimental): keyed by their versionless address.
+        "CREATE CONSTRAINT uniqueNamespacedPostUri IF NOT EXISTS FOR (np:NamespacedPost) REQUIRE np.uri IS UNIQUE",
     ];
 
     // User.id / File.(owner_id,id) / Homeserver.id need no CREATE INDEX:
@@ -44,6 +46,8 @@ async fn setup_graph_inner() -> GraphResult<()> {
         "CREATE INDEX taggedLabelIndex IF NOT EXISTS FOR ()-[r:TAGGED]-() ON (r.label)",
         "CREATE INDEX taggedTimestampIndex IF NOT EXISTS FOR ()-[r:TAGGED]-() ON (r.indexed_at)",
         "CREATE INDEX resourceSchemeIndex IF NOT EXISTS FOR (r:Resource) ON (r.scheme)",
+        "CREATE INDEX namespacedPostKindIndex IF NOT EXISTS FOR (np:NamespacedPost) ON (np.namespace, np.kind)",
+        "CREATE INDEX namespacedPostTimestampIndex IF NOT EXISTS FOR (np:NamespacedPost) ON (np.indexed_at)",
     ];
 
     let queries = drops.iter().chain(constraints.iter()).chain(indexes.iter());

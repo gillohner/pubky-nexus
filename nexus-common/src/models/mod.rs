@@ -5,6 +5,7 @@ pub mod file;
 pub mod follow;
 pub mod homeserver;
 mod key;
+pub mod namespaced;
 pub mod notification;
 pub mod post;
 pub mod resource;

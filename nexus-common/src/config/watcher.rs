@@ -176,6 +176,13 @@ pub struct WatcherConfig {
     // Moderation
     pub moderation_id: PubkyId,
     pub moderated_tags: Vec<String>,
+
+    /// Experimental: app namespaces whose posts
+    /// (`/pub/{namespace}/v1/posts/{postId}/{editId}.json`) are indexed as namespaced posts,
+    /// without their content (see `nexus_common::models::namespaced`). Empty, the default,
+    /// indexes none, as upstream.
+    #[serde(default, deserialize_with = "deserialize_extra_post_namespaces")]
+    pub extra_post_namespaces: Vec<String>,
 }
 
 impl Default for WatcherConfig {
@@ -205,6 +212,7 @@ impl Default for WatcherConfig {
             retry: EventRetryConfig::default(),
             moderation_id,
             moderated_tags: MODERATED_TAGS.iter().map(|s| s.to_string()).collect(),
+            extra_post_namespaces: Vec::new(),
         }
     }
 }
@@ -240,6 +248,41 @@ fn deserialize_nonzero_interval_ms<'de, D: Deserializer<'de>>(d: D) -> Result<u6
     }
 }
 
+/// Nexus's own namespaces, which are never extra.
+const OWN_NAMESPACES: [&str; 2] = ["pubky.app", "social"];
+
+/// Each extra post namespace is one lowercase path segment of `a-z`, `0-9`, `.`, `_` and `-`,
+/// at most 64 characters, and not one of Nexus's own.
+fn deserialize_extra_post_namespaces<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<String>, D::Error> {
+    let namespaces = Vec::<String>::deserialize(d)?;
+    for namespace in &namespaces {
+        check_extra_post_namespace(namespace).map_err(D::Error::custom)?;
+    }
+    Ok(namespaces)
+}
+
+/// Why `namespace` cannot be an extra post namespace, if it cannot.
+pub fn check_extra_post_namespace(namespace: &str) -> Result<(), String> {
+    let well_formed = !namespace.is_empty()
+        && namespace.len() <= 64
+        && namespace
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
+    if !well_formed {
+        return Err(format!(
+            "extra_post_namespaces: `{namespace}` must be 1 to 64 of a-z, 0-9, '.', '_' and '-'"
+        ));
+    }
+    if OWN_NAMESPACES.contains(&namespace) {
+        return Err(format!(
+            "extra_post_namespaces: `{namespace}` is one of Nexus's own namespaces"
+        ));
+    }
+    Ok(())
+}
+
 fn check_limit<E: Error>(val: u16, field: &str, max: u16) -> Result<u16, E> {
     match val {
         0 => Err(E::custom(format!("{field} must be at least 1"))),
@@ -269,4 +312,39 @@ fn default_retry_processor_interval_ms() -> u64 {
 
 fn default_max_file_size() -> u64 {
     DEFAULT_MAX_FILE_SIZE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Namespaces {
+        #[serde(default, deserialize_with = "deserialize_extra_post_namespaces")]
+        extra_post_namespaces: Vec<String>,
+    }
+
+    fn parse(toml: &str) -> Result<Vec<String>, String> {
+        toml::from_str::<Namespaces>(toml)
+            .map(|parsed| parsed.extra_post_namespaces)
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn extra_post_namespaces_default_to_none() {
+        assert_eq!(parse(""), Ok(vec![]));
+        assert!(WatcherConfig::default().extra_post_namespaces.is_empty());
+    }
+
+    #[test]
+    fn extra_post_namespaces_take_app_segments_only() {
+        assert_eq!(
+            parse(r#"extra_post_namespaces = ["maps", "eventky.app"]"#),
+            Ok(vec!["maps".to_string(), "eventky.app".to_string()])
+        );
+        for bad in ["social", "pubky.app", "", "Maps", "a/b", "maps/v1"] {
+            let toml = format!(r#"extra_post_namespaces = ["{bad}"]"#);
+            assert!(parse(&toml).is_err(), "{bad}");
+        }
+    }
 }

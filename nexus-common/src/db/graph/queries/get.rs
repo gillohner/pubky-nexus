@@ -1,6 +1,7 @@
 use crate::db::graph::error::{GraphError, GraphResult};
 use crate::db::graph::Query;
 use crate::db::kv::SortOrder;
+use crate::models::namespaced::RESOURCE_ONLY_NAMESPACED;
 use crate::models::post::{KindFilter, StreamSource};
 use crate::models::resource::stream::ResourceSorting;
 use crate::types::routes::HotTagsInputDTO;
@@ -722,9 +723,11 @@ pub fn resource_view(
     limit_taggers: usize,
     with_counts: bool,
 ) -> Query {
+    // A Resource that only namespaced posts name reads as absent, as before they existed.
     let mut cypher = String::from(
         "
         OPTIONAL MATCH (r:Resource {id: $resource_id})
+            WHERE NOT {ns_only}
         OPTIONAL MATCH (viewer:User {id: $viewer_id})
         CALL {
             WITH r, viewer
@@ -745,7 +748,8 @@ pub fn resource_view(
             }) AS tags
         }
         RETURN r {.id, .uri, .scheme, .indexed_at} AS details, tags",
-    );
+    )
+    .replace("{ns_only}", RESOURCE_ONLY_NAMESPACED);
     if with_counts {
         cypher.push_str(
             ",
@@ -2228,11 +2232,12 @@ pub fn resource_references_state(author_id: &str, post_id: &str) -> Query {
     .param("id", post_id)
 }
 
-/// A row when the Resource exists, without hydrating its tags or counts.
+/// A row when the Resource exists, without hydrating its tags or counts. A Resource that only
+/// namespaced posts name does not, as before they existed.
 pub fn resource_exists(resource_id: &str) -> Query {
     Query::new(
         "resource_reference_exists",
-        "MATCH (:Resource {id: $id}) RETURN 1 AS present",
+        format!("MATCH (r:Resource {{id: $id}}) WHERE NOT {RESOURCE_ONLY_NAMESPACED} RETURN 1 AS present"),
     )
     .param("id", resource_id)
 }
