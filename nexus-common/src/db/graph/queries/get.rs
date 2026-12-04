@@ -2042,7 +2042,9 @@ pub fn user_is_safe_to_delete(user_id: &str) -> Query {
         MATCH (u:User {id: $user_id})
         // EXISTS stops at the first relationship, so this is O(1) on high-degree
         // users rather than scanning every edge.
-        RETURN EXISTS { (u)-[]-() } AS flag
+        // A user's namespaced posts (experimental) do not keep a tombstone: they go
+        // with the user, as before namespaced posts existed.
+        RETURN EXISTS { (u)-[r]-() WHERE type(r) <> 'AUTHORED_NAMESPACED' } AS flag
 ",
     )
     .param("user_id", user_id)
@@ -2078,6 +2080,10 @@ pub fn post_is_safe_to_delete(author_id: &str, post_id: &str) -> Query {
                 // 4. COLLECTED either way: a curated post drops out of its
                 // collections on deletion, and a collection may hold items.
                 type(r) = 'COLLECTED'
+                OR
+                // 5. A namespaced post's reply or embed (experimental): it is no
+                // engagement, and keeps its address when the post goes.
+                type(r) IN ['NAMESPACED_REPLY', 'NAMESPACED_EMBED']
             )
         } AS flag
 ",

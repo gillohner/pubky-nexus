@@ -1,14 +1,15 @@
 //! Indexes namespaced posts (experimental): see `nexus_common::models::namespaced` for what the
 //! graph holds and [`crate::events::namespaced`] for which events reach here.
 //!
-//! Every version's kind and references (never its content) are kept on the node. The head, the
-//! version with the greatest edit id, sets the node's kind and its `parent`/`embed` edges,
-//! whatever order the versions arrive in. A DEL drops one version; the node and its edges go
-//! with the last one. Nothing is cached in Redis, and nothing is notified, counted or added to
-//! any stream that predates namespaced posts.
+//! Every version's kind and references (never its content) are kept on the node, keyed by its
+//! file name (`{editId}` or `{editId}-{label}`). The head, the version with the greatest edit
+//! id, sets the node's kind and its `parent`/`embed` edges, whatever order the versions arrive
+//! in. A DEL drops one version file; the node and its edges go with the last one. Nothing is
+//! cached in Redis, and nothing is notified, counted or added to any stream that predates
+//! namespaced posts.
 
 use crate::events::handlers::post::lock_post;
-use crate::events::handlers::utils::bounded;
+use crate::events::handlers::utils::{bounded, fail_on_permanent_ingest_error};
 use crate::events::inputs::{Reference, ReferenceTarget};
 use crate::events::namespaced::{NamespacedPostInput, NamespacedPostPath};
 use crate::events::route::resolve_reference;
@@ -18,8 +19,9 @@ use nexus_common::db::OperationOutcome;
 use nexus_common::models::namespaced::{
     self, NamespacedPostWrite, NamespacedTarget, NamespacedVersion, NamespacedVersions,
 };
+use nexus_common::models::user::UserIngestor;
 use nexus_common::universal_tag::normalize::{normalize_uri, resource_id};
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// The lock of one namespaced post: the post locks, under a key no social post id can take.
 async fn lock(path: &NamespacedPostPath) -> tokio::sync::MutexGuard<'static, ()> {
@@ -30,19 +32,32 @@ async fn lock(path: &NamespacedPostPath) -> tokio::sync::MutexGuard<'static, ()>
     .await
 }
 
+/// The key of a version file among a post's versions: its file name without `.json`. Edit ids
+/// are fixed-length timestamp ids, so the bytewise greatest key has the newest edit id.
+fn version_key(path: &NamespacedPostPath) -> String {
+    match &path.label {
+        Some(label) => format!("{}-{label}", path.edit_id),
+        None => path.edit_id.clone(),
+    }
+}
+
 /// Indexes a PUT of the version at `path`.
 ///
 /// A parent that is a file, a profile or a tag is refused as for a social post
-/// ([`EventProcessorError::UnsupportedTarget`], never retried). An author or a post parent or
-/// embed Nexus has not indexed yet is a missing dependency, retried as a social post's is.
+/// ([`EventProcessorError::UnsupportedTarget`], never retried). An author, or a post parent or
+/// embed Nexus has not indexed yet, is a missing dependency, retried as a social post's is: the
+/// unknown author of such a post is looked up, and one on a blacklisted homeserver drops the
+/// event.
 pub async fn sync_put(
     path: NamespacedPostPath,
     post: NamespacedPostInput,
+    ingestor: &UserIngestor,
 ) -> Result<(), EventProcessorError> {
     reject_unsupported_parent(post.parent.as_ref())?;
     let _lock = lock(&path).await;
     let uri = path.post_uri();
     let stored = namespaced::get_versions(&uri).await?;
+    let key = version_key(&path);
     let version = NamespacedVersion {
         kind: post.kind,
         parent: post.parent.map(|parent| parent.uri),
@@ -51,25 +66,28 @@ pub async fn sync_put(
     };
     if stored
         .as_ref()
-        .is_some_and(|versions| versions.get(&path.edit_id) == Some(&version))
+        .is_some_and(|versions| versions.get(&key) == Some(&version))
     {
-        debug!(%uri, edit_id = %path.edit_id, "Namespaced post version already indexed");
+        debug!(%uri, version = %key, "Namespaced post version already indexed");
         return Ok(());
     }
     let mut versions = stored.unwrap_or_default();
-    versions.insert(path.edit_id.clone(), version);
-    write_head(&path, versions).await
+    versions.insert(key.clone(), version);
+    let is_head = versions
+        .last_key_value()
+        .is_some_and(|(head, _)| *head == key);
+    write_head(&path, versions, is_head.then_some(ingestor)).await
 }
 
 /// Indexes a DEL of the version at `path`: the version goes, and the post with its last one.
-/// [`EventProcessorError::SkipIndexing`] when the post or the version is not indexed.
+/// [`EventProcessorError::SkipIndexing`] when the post or the version file is not indexed.
 pub async fn del(path: NamespacedPostPath) -> Result<(), EventProcessorError> {
     let _lock = lock(&path).await;
     let uri = path.post_uri();
     let Some(mut versions) = namespaced::get_versions(&uri).await? else {
         return Err(EventProcessorError::SkipIndexing);
     };
-    if versions.remove(&path.edit_id).is_none() {
+    if versions.remove(&version_key(&path)).is_none() {
         return Err(EventProcessorError::SkipIndexing);
     }
     if versions.is_empty() {
@@ -77,18 +95,25 @@ pub async fn del(path: NamespacedPostPath) -> Result<(), EventProcessorError> {
         namespaced::delete(&uri).await?;
         return Ok(());
     }
-    write_head(&path, versions).await
+    write_head(&path, versions, None).await
 }
 
 /// Writes `versions` with the newest as the head over the post's node and edges.
+///
+/// With `ingestor`, the head is the version this event carries: a post it names that is not
+/// indexed is a missing dependency, as for a social post. Without, the head is an older version
+/// this event uncovered (a DEL of the newest, a PUT of an older one): a post it names that is
+/// gone or never indexed gets no edge, its address kept, so the event never waits on it.
 async fn write_head(
     path: &NamespacedPostPath,
     versions: NamespacedVersions,
+    ingestor: Option<&UserIngestor>,
 ) -> Result<(), EventProcessorError> {
-    let (edit_id, head) = versions
+    let (key, head) = versions
         .last_key_value()
-        .map(|(edit_id, head)| (edit_id.clone(), head.clone()))
+        .map(|(key, head)| (key.clone(), head.clone()))
         .ok_or_else(|| EventProcessorError::generic("a namespaced post without a version"))?;
+    let edit_id = key.split('-').next().unwrap_or(&key).to_string();
     // The head's references, resolved again from the addresses kept: the same address
     // resolves to the same target.
     let parent = head.parent.as_deref().map(resolve_reference);
@@ -98,7 +123,7 @@ async fn write_head(
         label: head.label.clone(),
         ..path.clone()
     };
-    let write = NamespacedPostWrite {
+    let mut write = NamespacedPostWrite {
         author_id: path.user_id.to_string(),
         namespace: path.namespace.clone(),
         post_id: path.post_id.clone(),
@@ -111,21 +136,47 @@ async fn write_head(
         versions,
         at: Utc::now().timestamp_millis(),
     };
-    match namespaced::put(&write).await? {
-        OperationOutcome::Updated | OperationOutcome::CreatedOrDeleted => Ok(()),
-        OperationOutcome::MissingDependency => {
-            let mut dependencies: Vec<String> = [parent, embed]
-                .into_iter()
-                .flatten()
-                .filter(|reference| matches!(reference.target, ReferenceTarget::Post(_)))
-                .map(|reference| reference.uri)
-                .collect();
-            if dependencies.is_empty() {
-                dependencies.push(write.author_id);
+    if !matches!(
+        namespaced::put(&write).await?,
+        OperationOutcome::MissingDependency
+    ) {
+        return Ok(());
+    }
+    let posts: Vec<Reference> = [parent, embed]
+        .into_iter()
+        .flatten()
+        .filter(|reference| matches!(reference.target, ReferenceTarget::Post(_)))
+        .collect();
+    let Some(ingestor) = ingestor else {
+        if !posts.is_empty() {
+            warn!(uri = %write.uri, "Namespaced post head names a post Nexus does not hold; written without its edge");
+            for post_target in [&mut write.parent_target, &mut write.embed_target] {
+                if matches!(post_target, NamespacedTarget::Post { .. }) {
+                    *post_target = NamespacedTarget::None;
+                }
             }
-            Err(EventProcessorError::missing_dependencies(dependencies))
+            if !matches!(
+                namespaced::put(&write).await?,
+                OperationOutcome::MissingDependency
+            ) {
+                return Ok(());
+            }
+        }
+        return Err(EventProcessorError::missing_dependencies(vec![
+            write.author_id,
+        ]));
+    };
+    for reference in &posts {
+        if let ReferenceTarget::Post(key) = &reference.target {
+            // Drop the post (never retried) if the named post's author is on a blacklisted HS.
+            fail_on_permanent_ingest_error(ingestor.maybe_ingest_user(&key.owner_id).await)?;
         }
     }
+    let mut dependencies: Vec<String> = posts.into_iter().map(|reference| reference.uri).collect();
+    if dependencies.is_empty() {
+        dependencies.push(write.author_id);
+    }
+    Err(EventProcessorError::missing_dependencies(dependencies))
 }
 
 /// What a resolved reference becomes in the graph, as for a social post: a post edge, a

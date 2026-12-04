@@ -35,12 +35,16 @@ A valid post becomes a `NamespacedPost` node with:
 - an `AUTHORED_NAMESPACED` edge from the author;
 - a `NAMESPACED_REPLY` edge to what `parent` names and a `NAMESPACED_EMBED` edge to what
   `embed` names. They resolve as a social post's references do: a social post is its `Post`
-  node, a web or OpenStreetMap link is the shared `Resource` node (the same id tags use for
-  that link), anything else gets no edge.
+  node; a link of another scheme (`https`, `geo`, ...) or another app's `pubky://` object is
+  the shared `Resource` node (the same id tags use for that link); a profile, file or tag
+  parent is refused; anything else gets no edge.
 
-Versions: the version with the greatest edit id is the head, whatever order the events arrive
-in. A DEL removes one version; the post and its edges go with its last version. A Resource
-that only that post named is deleted with it.
+Versions: each version file (`{editId}.json` or `{editId}-{label}.json`) is kept apart, and
+the one with the greatest edit id is the head, whatever order the events arrive in. A DEL
+removes one version file; the post and its edges go with its last one. A Resource that only
+that post named is deleted with it. A post the head names that Nexus doesn't hold yet is a
+missing dependency, retried as for a social reply; when a DEL uncovers an older version whose
+post is gone, that version is written without the edge.
 
 The epoch rule is the one for `social/v1` writes: a namespaced post of a user Nexus reads
 through `pubky.app` (or doesn't know) is ignored until the user's `social/v1` profile moves
@@ -56,7 +60,17 @@ Namespaced posts appear in no read that existed before them: post streams, timel
 and post counts, threads, search, notifications, `replies_count`/`embeds_count` and a
 Resource's replies. A Resource that only namespaced posts name reads as not found, as before.
 
-Moderation takedowns don't remove an indexed namespaced post.
+A namespaced reply doesn't keep a social post or a user alive: a deleted post is deleted, not
+tombstoned, and a user whose only relationships are namespaced posts is deleted with them. A
+Resource a namespaced post creates has no `indexed_at` until a tag or social post names it.
+
+Limits of the experiment:
+
+- Moderation takedowns don't remove an indexed namespaced post.
+- Emptying the list stops indexing but keeps what was indexed; the reads are served whatever
+  the list says.
+- A rejected post is logged with its namespace and kind only, never the reader's message,
+  which can quote the document.
 
 ## Reads
 

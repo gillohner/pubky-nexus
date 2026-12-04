@@ -164,8 +164,15 @@ pub fn translate_put(
     path: &NamespacedPostPath,
     bytes: &[u8],
 ) -> Result<NamespacedPostInput, EventProcessorError> {
-    let post = NamespacedPost::from_path_and_bytes(event_uri, bytes)
-        .map_err(EventProcessorError::SpecValidation)?;
+    // The reader's message can quote the document (an enum value, a JSON type), and errors
+    // reach logs and traces: only the namespace and the kind as written are kept.
+    let post = NamespacedPost::from_path_and_bytes(event_uri, bytes).map_err(|_| {
+        EventProcessorError::SpecValidation(format!(
+            "Validation Error: namespaced post {event_uri} rejected by the `{}` rules (kind {})",
+            path.namespace,
+            written_kind(bytes)
+        ))
+    })?;
     // The reader parsed the same address the router did; a mismatch is a pipeline bug.
     if post.namespace != path.namespace || post.id != path.post_id || post.edit_id != path.edit_id {
         return Err(EventProcessorError::InvalidEventLine(format!(
@@ -188,6 +195,15 @@ pub fn translate_put(
         parent: post.parent().map(resolve_reference),
         embed: post.embed().map(resolve_reference),
     })
+}
+
+/// The `kind` the bytes carry when it has the form of a kind, else `?`: never content.
+fn written_kind(bytes: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| value.get("kind")?.as_str().map(str::to_string))
+        .filter(|kind| pubky_social_specs::is_valid_namespaced_kind(kind))
+        .unwrap_or_else(|| "?".to_string())
 }
 
 #[cfg(test)]

@@ -424,6 +424,8 @@ pub fn create_resource_tag(
             resource.uri = $uri,
             resource.scheme = $scheme,
             resource.indexed_at = $indexed_at
+        // A Resource a namespaced post created (experimental) has no time yet.
+        ON MATCH SET resource.indexed_at = coalesce(resource.indexed_at, $indexed_at)
         WITH tagger, resource
         OPTIONAL MATCH (tagger)-[existing:TAGGED {label: $label}]->(resource)
         MERGE (tagger)-[t:TAGGED {label: $label}]->(resource)
@@ -629,6 +631,7 @@ pub fn sync_resource_references(write: ResourceReferenceWrite) -> Query {
             FOREACH (item IN $targets_{n} |
                 MERGE (r:Resource {{id: item.id}})
                 ON CREATE SET r.uri = item.uri, r.scheme = item.scheme, r.indexed_at = $at
+                ON MATCH SET r.indexed_at = coalesce(r.indexed_at, $at)
                 MERGE (p)-[e:{edge}]->(r)
                 ON CREATE SET e.indexed_at = $at
                 SET e.object_path = item.path

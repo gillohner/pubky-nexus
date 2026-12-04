@@ -96,7 +96,11 @@ pub async fn del(user_id: PubkyId) -> Result<(), EventProcessorError> {
             // 1. Drop the user from search; idempotent, the member comes from the search state
             UserSearch::delete(&user_id).await?;
 
-            // 2. Graph deletion LAST
+            // 2. The user's namespaced posts (experimental) go with them; none exist
+            // unless the watcher indexes a namespace.
+            nexus_common::models::namespaced::delete_by_author(&user_id).await?;
+
+            // 3. Graph deletion LAST
             exec_single_row(queries::del::delete_user(&user_id)).await?;
         }
         OperationOutcome::Updated => {

@@ -615,3 +615,309 @@ async fn a_namespaced_reply_to_a_social_post_leaves_the_post_unchanged() -> Resu
     assert_eq!((counts.posts, counts.replies), (1, 0));
     Ok(())
 }
+
+/// One number from a graph query returning `n`.
+async fn count(cypher: &str, params: &[(&str, &str)]) -> Result<i64> {
+    let mut query = Query::new("test_count", cypher);
+    for (key, value) in params {
+        query = query.param(key, *value);
+    }
+    Ok(fetch_all_rows_from_graph(query).await?[0].get::<i64>("n")?)
+}
+
+/// A namespaced reply is no engagement: the social post it replies to is deleted, not
+/// tombstoned, and the namespaced post keeps its `parent` address without the edge. A user
+/// whose only edges are namespaced posts is deleted with them.
+#[tokio_shared_rt::test(shared)]
+async fn deletes_are_not_held_up_by_namespaced_posts() -> Result<()> {
+    let _list = listed(&["maps"]).await;
+    let mut test = WatcherTest::setup(None).await?;
+    let (key, author) = v1_author(&mut test, "Maps deletes").await?;
+    let parent_id = generate_post_id();
+    let parent: ResourcePath =
+        format!("/pub/social/v1/posts/{parent_id}/{parent_id}.json").parse()?;
+    test.put(
+        &key,
+        &parent,
+        &json!({"kind": "note", "content": "to be deleted"}),
+    )
+    .await?;
+    let parent_uri = format!("pubky://{author}/pub/social/v1/posts/{parent_id}");
+    let id = generate_post_id();
+    test.put(
+        &key,
+        &version_path("maps", &id, &id)?,
+        &maps_post("review", json!({"rating": 3}), &parent_uri),
+    )
+    .await?;
+    test.del(&key, &parent).await?;
+    let post_nodes = "MATCH (:User {id: $a})-[:AUTHORED]->(p:Post {id: $id}) RETURN count(p) AS n";
+    assert_eq!(
+        count(post_nodes, &[("a", &author), ("id", &parent_id)]).await?,
+        0,
+        "the social post is deleted, not tombstoned"
+    );
+    let uri = post_uri(&author, "maps", &id);
+    let props = namespaced::stored_properties(&uri).await?.unwrap();
+    assert_eq!(props.get("parent"), Some(&parent_uri));
+    assert_eq!(
+        count(
+            "MATCH (np:NamespacedPost {uri: $u})-[e]->() RETURN count(e) AS n",
+            &[("u", &uri)]
+        )
+        .await?,
+        0
+    );
+
+    // A user with only namespaced posts (and the place Resource they created)
+    let (only_key, only) = v1_author(&mut test, "Maps only").await?;
+    let (place, rid) = place();
+    let only_id = generate_post_id();
+    test.put(
+        &only_key,
+        &version_path("maps", &only_id, &only_id)?,
+        &maps_post("paid", json!({"method": "both"}), &place),
+    )
+    .await?;
+    let profile: ResourcePath = "/pub/social/v1/profile.json".parse()?;
+    test.del(&only_key, &profile).await?;
+    assert_eq!(
+        count(
+            "MATCH (u:User {id: $a}) RETURN count(u) AS n",
+            &[("a", &only)]
+        )
+        .await?,
+        0,
+        "the user is deleted, not tombstoned"
+    );
+    assert_eq!(
+        namespaced::stored_properties(&post_uri(&only, "maps", &only_id)).await?,
+        None
+    );
+    assert_eq!(
+        count(
+            "MATCH (r:Resource {id: $r}) RETURN count(r) AS n",
+            &[("r", &rid)]
+        )
+        .await?,
+        0
+    );
+    Ok(())
+}
+
+/// Versions seen for the first time out of order: the newest stays the head. Version files
+/// are told apart by their label, and a DEL of a file that was never indexed changes nothing.
+#[tokio_shared_rt::test(shared)]
+async fn first_seen_out_of_order_and_labelled_versions() -> Result<()> {
+    let _list = listed(&["maps"]).await;
+    let mut test = WatcherTest::setup(None).await?;
+    let (key, author) = v1_author(&mut test, "Maps order").await?;
+    let mut test = test.remove_event_processing().await;
+    let handler = test.event_processor_runner.event_handler.clone();
+    let hs = test.homeserver_id.clone();
+    let (place, _) = place();
+    let id = generate_post_id();
+    let newer = generate_post_id();
+    let v1 = version_path("maps", &id, &id)?;
+    let v2 = version_path("maps", &id, &newer)?;
+    test.put(
+        &key,
+        &v1,
+        &maps_post("review", json!({"rating": 1}), &place),
+    )
+    .await?;
+    test.put(
+        &key,
+        &v2,
+        &maps_post("paid", json!({"method": "lightning"}), &place),
+    )
+    .await?;
+    for path in [&v2, &v1] {
+        retrieve_and_handle_event_line(
+            &format!("PUT pubky://{author}{path}"),
+            &hs,
+            handler.clone(),
+        )
+        .await?;
+    }
+    let uri = post_uri(&author, "maps", &id);
+    let props = namespaced::stored_properties(&uri).await?.unwrap();
+    assert_eq!(
+        (props["edit_id"].as_str(), props["kind"].as_str()),
+        (newer.as_str(), "paid")
+    );
+
+    // `{newer}-cafe.json` is another file of the same edit id; the head names its label.
+    let labelled: ResourcePath = format!("/pub/maps/v1/posts/{id}/{newer}-cafe.json").parse()?;
+    test.put(
+        &key,
+        &labelled,
+        &maps_post("access", json!({"toilet": true}), &place),
+    )
+    .await?;
+    retrieve_and_handle_event_line(
+        &format!("PUT pubky://{author}{labelled}"),
+        &hs,
+        handler.clone(),
+    )
+    .await?;
+    let props = namespaced::stored_properties(&uri).await?.unwrap();
+    assert_eq!(props["kind"], "access");
+    assert_eq!(props["version_uri"], format!("pubky://{author}{labelled}"));
+    // A DEL of a label never written: nothing changes.
+    retrieve_and_handle_event_line(
+        &format!("DEL pubky://{author}/pub/maps/v1/posts/{id}/{newer}-other.json"),
+        &hs,
+        handler.clone(),
+    )
+    .await?;
+    assert_eq!(
+        namespaced::stored_properties(&uri).await?.unwrap()["kind"],
+        "access"
+    );
+    // A DEL of the labelled file falls back to the plain one of the same edit id.
+    retrieve_and_handle_event_line(
+        &format!("DEL pubky://{author}{labelled}"),
+        &hs,
+        handler.clone(),
+    )
+    .await?;
+    let props = namespaced::stored_properties(&uri).await?.unwrap();
+    assert_eq!(
+        (props["kind"].as_str(), props["version_uri"].clone()),
+        ("paid", format!("pubky://{author}{v2}"))
+    );
+    Ok(())
+}
+
+/// A reply to a social post Nexus does not hold yet waits for it, as a social reply does; once
+/// it is there the retry indexes the reply. When a DEL uncovers an older version whose post is
+/// gone, that version becomes the head without the edge instead of waiting forever.
+#[tokio_shared_rt::test(shared)]
+async fn a_missing_post_parent_waits_and_an_uncovered_one_does_not() -> Result<()> {
+    let _list = listed(&["maps"]).await;
+    let mut test = WatcherTest::setup(None).await?;
+    let (key, author) = v1_author(&mut test, "Maps dependency").await?;
+    let mut test = test.remove_event_processing().await;
+    let handler = test.event_processor_runner.event_handler.clone();
+    let hs = test.homeserver_id.clone();
+    let parent_id = generate_post_id();
+    let parent: ResourcePath =
+        format!("/pub/social/v1/posts/{parent_id}/{parent_id}.json").parse()?;
+    test.put(&key, &parent, &json!({"kind": "note", "content": "parent"}))
+        .await?;
+    let parent_uri = format!("pubky://{author}/pub/social/v1/posts/{parent_id}");
+    let id = generate_post_id();
+    let v1 = version_path("maps", &id, &id)?;
+    test.put(
+        &key,
+        &v1,
+        &maps_post("review", json!({"rating": 5}), &parent_uri),
+    )
+    .await?;
+    let put_v1 = format!("PUT pubky://{author}{v1}");
+    let result = retrieve_and_handle_event_line(&put_v1, &hs, handler.clone()).await;
+    assert!(
+        matches!(result, Err(EventProcessorError::MissingDependency { .. })),
+        "{result:?}"
+    );
+    retrieve_and_handle_event_line(
+        &format!("PUT pubky://{author}{parent}"),
+        &hs,
+        handler.clone(),
+    )
+    .await?;
+    retrieve_and_handle_event_line(&put_v1, &hs, handler.clone()).await?;
+    let uri = post_uri(&author, "maps", &id);
+    let edges =
+        "MATCH (np:NamespacedPost {uri: $u})-[:NAMESPACED_REPLY]->(:Post) RETURN count(*) AS n";
+    assert_eq!(count(edges, &[("u", &uri)]).await?, 1);
+
+    // A newer version moves to a place; the social post then goes; a DEL of the newer
+    // version uncovers v1, whose post is gone.
+    let (place, _) = place();
+    let newer = generate_post_id();
+    let v2 = version_path("maps", &id, &newer)?;
+    test.put(
+        &key,
+        &v2,
+        &maps_post("review", json!({"rating": 4}), &place),
+    )
+    .await?;
+    retrieve_and_handle_event_line(&format!("PUT pubky://{author}{v2}"), &hs, handler.clone())
+        .await?;
+    test.del(&key, &parent).await?;
+    retrieve_and_handle_event_line(
+        &format!("DEL pubky://{author}{parent}"),
+        &hs,
+        handler.clone(),
+    )
+    .await?;
+    retrieve_and_handle_event_line(&format!("DEL pubky://{author}{v2}"), &hs, handler.clone())
+        .await?;
+    let props = namespaced::stored_properties(&uri).await?.unwrap();
+    assert_eq!(
+        (props["edit_id"].as_str(), props.get("parent")),
+        (id.as_str(), Some(&parent_uri))
+    );
+    assert_eq!(count(edges, &[("u", &uri)]).await?, 0);
+    Ok(())
+}
+
+/// `embed` gets its own edge, outside the per-place counts; a Resource a namespaced post
+/// created has no time until a tag names it, and a Resource shared with a tag outlives the
+/// namespaced post.
+#[tokio_shared_rt::test(shared)]
+async fn embeds_and_shared_resources() -> Result<()> {
+    let _list = listed(&["maps"]).await;
+    let mut test = WatcherTest::setup(None).await?;
+    let (key, _) = v1_author(&mut test, "Maps embeds").await?;
+    let (other, other_rid) = place();
+    let (place, rid) = place();
+    let id = generate_post_id();
+    let path = version_path("maps", &id, &id)?;
+    let mut body = maps_post("review", json!({"rating": 5}), &place);
+    body["embed"] = json!(other);
+    test.put(&key, &path, &body).await?;
+    let embeds =
+        "MATCH (:NamespacedPost)-[:NAMESPACED_EMBED]->(r:Resource {id: $r}) RETURN count(*) AS n";
+    assert_eq!(count(embeds, &[("r", &other_rid)]).await?, 1);
+    assert!(namespaced::counts_for_resource(&other_rid, "maps")
+        .await?
+        .counts
+        .is_empty());
+    let untimed = "MATCH (r:Resource {id: $r}) WHERE r.indexed_at IS NULL RETURN count(r) AS n";
+    assert_eq!(count(untimed, &[("r", &rid)]).await?, 1);
+
+    let tag = pubky_social_specs::PubkySocialTag::new(place.clone(), "cafe".into());
+    let tag_path: ResourcePath = {
+        use pubky_social_specs::traits::{HasIdPath, HashId};
+        pubky_social_specs::PubkySocialTag::create_path(&tag.create_id()).parse()?
+    };
+    test.put(&key, &tag_path, &tag).await?;
+    assert_eq!(count(untimed, &[("r", &rid)]).await?, 0, "the tag times it");
+    assert!(ResourceView::get_by_id(&rid, None, None, None, None)
+        .await?
+        .is_some());
+
+    test.del(&key, &path).await?;
+    assert_eq!(
+        count(
+            "MATCH (r:Resource {id: $r}) RETURN count(r) AS n",
+            &[("r", &rid)]
+        )
+        .await?,
+        1,
+        "the tagged Resource stays"
+    );
+    assert_eq!(
+        count(
+            "MATCH (r:Resource {id: $r}) RETURN count(r) AS n",
+            &[("r", &other_rid)]
+        )
+        .await?,
+        0,
+        "the embed-only Resource goes"
+    );
+    Ok(())
+}

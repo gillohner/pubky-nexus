@@ -55,7 +55,8 @@ pub struct NamespacedVersion {
 /// bytewise greatest is the newest: the head.
 pub type NamespacedVersions = BTreeMap<String, NamespacedVersion>;
 
-/// What a `parent` or `embed` becomes in the graph.
+/// What a `parent` or `embed` becomes in the graph. A Resource a namespaced post creates gets
+/// no `indexed_at`: the first tag or social post that names it sets that, as if it created it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NamespacedTarget {
     /// A social post, by its author and id: an edge to its `Post` node, which must exist.
@@ -179,7 +180,7 @@ fn write_edge(var: &str, edge: &str, target: &NamespacedTarget) -> String {
         NamespacedTarget::Post { .. } => format!("MERGE (np)-[:{edge}]->({var})\n"),
         NamespacedTarget::Resource { .. } => format!(
             "MERGE ({var}_r:Resource {{id: ${var}_rid}}) \
-             ON CREATE SET {var}_r.uri = ${var}_ruri, {var}_r.scheme = ${var}_rscheme, {var}_r.indexed_at = $at\n\
+             ON CREATE SET {var}_r.uri = ${var}_ruri, {var}_r.scheme = ${var}_rscheme\n\
              MERGE (np)-[:{edge}]->({var}_r)\n"
         ),
         NamespacedTarget::None => String::new(),
@@ -293,6 +294,28 @@ pub fn delete_query(uri: &str) -> Query {
 /// names. Deleting a post that is not indexed does nothing.
 pub async fn delete(uri: &str) -> ModelResult<()> {
     Ok(exec_single_row(delete_query(uri)).await?)
+}
+
+/// Deletes every namespaced post of `author_id` with its edges, and each Resource only they
+/// named: a user deleted for good takes their namespaced posts along.
+pub async fn delete_by_author(author_id: &str) -> ModelResult<()> {
+    let query = Query::new(
+        "namespaced_posts_delete_by_author",
+        "MATCH (:User {id: $author_id})-[:AUTHORED_NAMESPACED]->(np:NamespacedPost)
+         WITH collect(np) AS posts
+         WITH posts,
+              [np IN posts | [(np)-[:NAMESPACED_REPLY|NAMESPACED_EMBED]->(r:Resource) | r]] AS nested
+         CALL (posts) { UNWIND posts AS np DETACH DELETE np }
+         WITH reduce(acc = [], rs IN nested | acc + rs) AS old_resources
+         CALL (old_resources) {
+             UNWIND old_resources AS r
+             WITH DISTINCT r WHERE NOT EXISTS { (r)--() }
+             DELETE r
+         }
+         RETURN true AS flag",
+    )
+    .param("author_id", author_id);
+    Ok(exec_single_row(query).await?)
 }
 
 /// The Cypher condition on a parent filter, for a node bound to `np`.

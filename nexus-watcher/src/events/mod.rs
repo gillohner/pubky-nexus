@@ -275,7 +275,7 @@ pub async fn handle_put_event(
                 .await
         }
         TranslatedPut::NamespacedPost { path, post } => {
-            handlers::namespaced_post::sync_put(path, post).await
+            handlers::namespaced_post::sync_put(path, post, &ingestor).await
         }
     };
     outcome?;
