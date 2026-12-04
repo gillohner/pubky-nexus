@@ -100,6 +100,15 @@ pub const RESOURCE_REPLIES_ROUTE: &str = concatcp!(RESOURCE_PREFIX, "/{resource_
 /// Served under `/v1` only (`V1::own_routes`).
 pub const RESOURCE_EMBEDS_ROUTE: &str = concatcp!(RESOURCE_PREFIX, "/{resource_id}/embeds");
 
+/// Experimental namespaced posts, served under `/v1` only (`V1::own_routes`).
+pub const RESOURCE_NAMESPACED_COUNTS_ROUTE: &str =
+    concatcp!(RESOURCE_PREFIX, "/{resource_id}/namespaced/counts");
+/// Experimental namespaced posts, served under `/v1` only (`V1::own_routes`).
+pub const RESOURCE_BY_URI_NAMESPACED_COUNTS_ROUTE: &str =
+    concatcp!(RESOURCE_BY_URI_ROUTE, "/namespaced/counts");
+/// Experimental namespaced posts, served under `/v1` only (`V1::own_routes`).
+pub const STREAM_NAMESPACED_POSTS_ROUTE: &str = concatcp!(STREAM_POSTS_ROUTE, "/namespaced");
+
 // STREAM of ResourceView objects
 pub const STREAM_RESOURCES_ROUTE: &str = concatcp!(STREAM_PREFIX, "/resources");
 /// Served under `/v1` only (`V1::own_routes`).

@@ -95,6 +95,10 @@ const V1_ONLY_PATHS: &[&str] = &[
     "/resource/{resource_id}/replies",
     "/resource/{resource_id}/embeds",
     "/user/{user_id}/reach-set",
+    // Experimental namespaced posts
+    "/stream/posts/namespaced",
+    "/resource/{resource_id}/namespaced/counts",
+    "/resource/by-uri/namespaced/counts",
 ];
 
 /// Both documents come from one route declaration, so every v0 path is in the v1 document

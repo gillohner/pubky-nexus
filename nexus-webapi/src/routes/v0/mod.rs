@@ -17,6 +17,7 @@ pub mod endpoints;
 pub mod events;
 pub mod file;
 pub mod info;
+pub mod namespaced;
 pub mod notification;
 pub mod post;
 pub mod resource;

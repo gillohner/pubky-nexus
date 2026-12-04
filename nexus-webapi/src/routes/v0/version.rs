@@ -37,14 +37,16 @@ use serde::Serialize;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
 use super::endpoints::{
-    POST_BOOKMARK_ROUTE, RESOURCE_EMBEDS_ROUTE, RESOURCE_REPLIES_ROUTE,
+    POST_BOOKMARK_ROUTE, RESOURCE_BY_URI_NAMESPACED_COUNTS_ROUTE, RESOURCE_EMBEDS_ROUTE,
+    RESOURCE_NAMESPACED_COUNTS_ROUTE, RESOURCE_REPLIES_ROUTE, STREAM_NAMESPACED_POSTS_ROUTE,
     STREAM_RESOURCES_BY_IDS_ROUTE, STREAM_USERS_DETAILS_BY_IDS_ROUTE, USER_FOLLOWING_DETAILS_ROUTE,
     USER_REACH_SET_ROUTE, V0_PREFIX, V1_PREFIX,
 };
 use super::stream::posts::{PostStreamByIdsRequest, StreamSourceKind};
 use super::types::TaggersInfoResponse;
 use super::{
-    bootstrap, file, notification, post, resource, resource_changes, search, stream, tag, user,
+    bootstrap, file, namespaced, notification, post, resource, resource_changes, search, stream,
+    tag, user,
 };
 use crate::models::{
     v0, v1, IncludeAttachmentMetadata, KindToken, PostStreamDetailed, PostViewDetailed,
@@ -540,6 +542,19 @@ impl ApiVersion for V1 {
             .route(
                 USER_FOLLOWING_DETAILS_ROUTE,
                 axum::routing::get(user::follows::user_following_details_handler),
+            )
+            // Experimental: namespaced posts, one graph read each.
+            .route(
+                STREAM_NAMESPACED_POSTS_ROUTE,
+                axum::routing::get(namespaced::stream_namespaced_posts_handler),
+            )
+            .route(
+                RESOURCE_NAMESPACED_COUNTS_ROUTE,
+                axum::routing::get(namespaced::resource_namespaced_counts_handler),
+            )
+            .route(
+                RESOURCE_BY_URI_NAMESPACED_COUNTS_ROUTE,
+                axum::routing::get(namespaced::resource_by_uri_namespaced_counts_handler),
             );
         (expensive, default)
     }
@@ -784,8 +799,13 @@ struct V0Doc;
         resource::references::replies,
         resource::references::embeds,
         user::reach_set::user_reach_set_handler,
+        namespaced::stream_namespaced_posts_handler,
+        namespaced::resource_namespaced_counts_handler,
+        namespaced::resource_by_uri_namespaced_counts_handler,
     ),
     components(schemas(
+        nexus_common::models::namespaced::NamespacedPostView,
+        nexus_common::models::namespaced::NamespacedCounts,
         v1::PostView,
         v1::PostDetails,
         v1::PostStream,
