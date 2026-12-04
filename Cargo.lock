@@ -4245,7 +4245,7 @@ dependencies = [
 [[package]]
 name = "pubky-social-specs"
 version = "1.0.0"
-source = "git+https://github.com/pubky/pubky-social-specs?rev=3224ce2c8d130fcc62d70cad182e02ce17adb80f#3224ce2c8d130fcc62d70cad182e02ce17adb80f"
+source = "git+https://github.com/gillohner/pubky-app-specs?branch=exp%2Fmaps-typed-posts#04be560f5ddf1db232a08a19748612a85b70442e"
 dependencies = [
  "base32",
  "base64 0.22.1",
